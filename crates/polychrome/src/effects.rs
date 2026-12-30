@@ -90,16 +90,16 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 /// Render `fx` onto the LEDs `idx` (world centres `world`) into `out`.
-pub fn render_fx(fx: &Fx, idx: &[usize], world: &[(f32, f32)], rings: &[u16], t: f32, live: &Live, out: &mut [Rgb]) {
+pub fn render_fx(fx: &Fx, idx: &[usize], world: &[(f32, f32)], rings: &[u16], t: f32, live: &Live, out: &mut [Rgb]) -> Option<f32> {
     render_fx_in(fx, idx, world, rings, t, live, out, None)
 }
 
 /// [`render_fx`] measured against `frame` (x0, y0, x1, y1) instead of the
 /// LEDs' own extent, so several devices inside one box share one effect.
 #[allow(clippy::too_many_arguments)]
-pub fn render_fx_in(fx: &Fx, idx: &[usize], world: &[(f32, f32)], rings: &[u16], t: f32, live: &Live, out: &mut [Rgb], frame: Option<(f32, f32, f32, f32)>) {
+pub fn render_fx_in(fx: &Fx, idx: &[usize], world: &[(f32, f32)], rings: &[u16], t: f32, live: &Live, out: &mut [Rgb], frame: Option<(f32, f32, f32, f32)>) -> Option<f32> {
     if idx.is_empty() {
-        return;
+        return None;
     }
     let p = fx.palette();
     let bg = rgb(fx.color2);
@@ -148,24 +148,33 @@ pub fn render_fx_in(fx: &Fx, idx: &[usize], world: &[(f32, f32)], rings: &[u16],
                 let v = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
                 bg.lerp(rgb(p[phase as usize % p.len()]), v)
             };
-            if fx.variant != 1 {
+            if fx.variant == 0 {
                 let c = breath(0.0);
                 (0..idx.len()).for_each(|k| put(k, c));
-                return;
+                return None;
             }
             let group = fx.leds_per_fan as usize;
             let mut fans: Vec<_> = idx.iter().filter_map(|&j| rings.get(j).copied()).filter(|&r| r != 0).collect();
             fans.sort_unstable();
             fans.dedup();
+            let count = if group > 0 { idx.len().div_ceil(group) } else { fans.len().max(1) };
+            let level = |slot: usize| {
+                let cycle = (count + 1) as f32;
+                let phase = (t * sp * 0.5 - slot as f32).rem_euclid(cycle);
+                let distance = phase.min(cycle - phase).min(1.0);
+                0.5 + 0.5 * (distance * std::f32::consts::PI).cos()
+            };
             for (k, &i) in idx.iter().enumerate() {
                 let ring = rings.get(i).copied().unwrap_or(0);
-                let delay = if group > 0 {
-                    (k / group) as f32 / idx.len().div_ceil(group) as f32
+                let fan = if group > 0 { k / group } else { fans.binary_search(&ring).unwrap_or(0) };
+                if fx.variant == 2 {
+                    let slot = if fx.reverse { count - 1 - fan } else { fan };
+                    put(k, bg.lerp(rgb(p[fan % p.len()]), level(slot)));
                 } else {
-                    fans.binary_search(&ring).map_or(0.0, |n| n as f32 / fans.len() as f32)
-                };
-                put(k, breath(delay));
+                    put(k, breath(fan as f32 / count as f32));
+                }
             }
+            return (fx.variant == 2).then(|| level(count));
         }
         EffectKind::Spectrum => {
             let c = pal(&p, t * sp * 0.08 * 6.0 / p.len().max(1) as f32, true);
@@ -310,7 +319,7 @@ pub fn render_fx_in(fx: &Fx, idx: &[usize], world: &[(f32, f32)], rings: &[u16],
             let Some(&temp) = live.temps.get(&fx.temp_sensor) else {
                 // No reading yet: a dim grey, so a missing sensor never looks "cool".
                 (0..idx.len()).for_each(|k| put(k, Rgb::new(24, 24, 24)));
-                return;
+                return None;
             };
             let u = temp_frac(temp, fx.temp_lo, fx.temp_hi);
             if fx.variant == 1 {
@@ -416,7 +425,7 @@ pub fn render_fx_in(fx: &Fx, idx: &[usize], world: &[(f32, f32)], rings: &[u16],
         EffectKind::Ambient => {
             let Some(g) = &live.screen else {
                 (0..idx.len()).for_each(|k| put(k, Rgb::BLACK));
-                return;
+                return None;
             };
             let sat = 1.0 + fx.density.clamp(0.0, 1.0) * 1.5;
             let boost = |c: Rgb| {
@@ -468,23 +477,25 @@ pub fn render_fx_in(fx: &Fx, idx: &[usize], world: &[(f32, f32)], rings: &[u16],
             }
         }
     }
+    None
 }
 
 /// Render the device's own effect plus its zones at time `t` (seconds).
 /// Returns per-LED colours (before brightness) and the hardware hint.
-pub fn render_user(desc: &DeviceDesc, world: &[(f32, f32)], s: &DeviceSettings, t: f32, live: &Live) -> (Vec<Rgb>, Hint) {
+pub fn render_user(desc: &DeviceDesc, world: &[(f32, f32)], s: &DeviceSettings, t: f32, live: &Live) -> (Vec<Rgb>, Hint, Option<f32>) {
     let n = desc.leds.len();
     let rings: Vec<u16> = desc.leds.iter().map(|l| l.ring).collect();
     let all: Vec<usize> = (0..n).collect();
     let mut out = vec![Rgb::BLACK; n];
     let fx = &s.fx;
+    let mut rim = None;
     if fx.effect == EffectKind::Custom {
         let bg = rgb(fx.color2);
         for (i, l) in desc.leds.iter().enumerate() {
             out[i] = s.custom.get(&l.name).map(|c| rgb(*c)).unwrap_or(bg);
         }
     } else {
-        render_fx(fx, &all, world, &rings, t, live, &mut out);
+        rim = render_fx(fx, &all, world, &rings, t, live, &mut out);
     }
     let mut zoned = false;
     for z in &s.zones {
@@ -496,7 +507,7 @@ pub fn render_user(desc: &DeviceDesc, world: &[(f32, f32)], s: &DeviceSettings, 
             .map(|(i, _)| i)
             .collect();
         zoned |= !idx.is_empty();
-        render_fx(&z.fx, &idx, world, &rings, t, live, &mut out);
+        rim = render_fx(&z.fx, &idx, world, &rings, t, live, &mut out).or(rim);
     }
     let p = fx.palette();
     let uniform = || out.first().filter(|c| out.iter().all(|x| x == *c)).copied();
@@ -512,7 +523,7 @@ pub fn render_user(desc: &DeviceDesc, world: &[(f32, f32)], s: &DeviceSettings, 
             _ => Hint::Frame,
         }
     };
-    (out, hint)
+    (out, hint, rim)
 }
 
 /// Sample a Chroma grid at a normalised position (nearest cell).
@@ -690,7 +701,7 @@ mod tests {
         fx.colors = vec![[255, 0, 0]];
         s.zones.push(crate::settings::Zone { name: "z".into(), leds: vec!["L1".into(), "L2".into()], fx });
         let pos = normalised(&d);
-        let (c, hint) = render_user(&d, &pos, &s, 0.0, &Live::default());
+        let (c, hint, _) = render_user(&d, &pos, &s, 0.0, &Live::default());
         assert_eq!(c, vec![Rgb::new(0, 0, 255), Rgb::new(255, 0, 0), Rgb::new(255, 0, 0), Rgb::new(0, 0, 255)]);
         assert_eq!(hint, Hint::Frame);
     }
@@ -742,6 +753,24 @@ mod tests {
                 assert_eq!(*c, Rgb::new(255, 0, 0), "{}", l.name);
             }
         }
+    }
+
+    #[test]
+    fn six_whole_fans_breathe_in_order_then_the_screen() {
+        let fx = Fx { effect: EffectKind::Breathing, variant: 2, leds_per_fan: 2, color: [45, 195, 175], ..Default::default() };
+        let mut colors = [Rgb::BLACK; 12];
+        let leds = (0..12).collect::<Vec<_>>();
+        for step in 0..=7 {
+            let rim = render_fx(&fx, &leds, &[], &[], step as f32 * 2.0, &Live::default(), &mut colors);
+            for (i, fan) in colors.chunks_exact(2).enumerate() {
+                let expected = if i == step % 7 { rgb(fx.color) } else { Rgb::BLACK };
+                assert_eq!(fan, [expected; 2]);
+            }
+            assert_eq!(rim, Some(if step == 6 { 1.0 } else { 0.0 }));
+        }
+        render_fx(&fx, &leds, &[], &[], 1.0, &Live::default(), &mut colors);
+        assert_eq!(colors[0], colors[2]);
+        assert!((90..=100).contains(&colors[0].g));
     }
 
     #[test]

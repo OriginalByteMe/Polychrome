@@ -578,11 +578,16 @@ pub fn fx_editor(ui: &mut egui::Ui, fx: &mut Fx, saved: &mut Saved) {
             color_row(ui, &mut fx.color2);
             ui.end_row();
         }
-        if fx.effect == EffectKind::Breathing && fx.variant == 1 {
+        if fx.effect == EffectKind::Breathing && fx.variant != 0 {
             ui.label("LEDs per fan");
             ui.add(egui::DragValue::new(&mut fx.leds_per_fan).range(0..=512))
                 .on_hover_text("0 uses the fan layout. For a strip, enter the LED count of one fan. Splitters that mirror the signal move together.");
             ui.end_row();
+            if fx.variant == 2 {
+                ui.label("Fan order");
+                ui.checkbox(&mut fx.reverse, "Reverse");
+                ui.end_row();
+            }
         }
         if let Some(l) = p.speed {
             ui.label(l);

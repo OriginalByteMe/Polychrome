@@ -98,6 +98,7 @@ pub struct View {
 
 #[derive(Default)]
 struct Shared {
+    rim: Option<f32>,
     game: Option<(String, [u8; 3])>,
     views: BTreeMap<String, View>,
     cfg: BTreeMap<String, PanelCfg>,
@@ -151,6 +152,10 @@ pub fn views() -> Vec<View> {
 
 pub fn set_game(game: Option<(String, [u8; 3])>) {
     shared().lock().unwrap().game = game;
+}
+
+pub fn set_rim(level: Option<f32>) {
+    shared().lock().unwrap().rim = level;
 }
 
 pub fn cfg(key: &str) -> PanelCfg {
@@ -443,7 +448,7 @@ fn worker(c: Candidate, sh: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
                                 r.swap(2, 2 + index);
                             }
                             status(&sh, &c.key, format!("Showcase · {title}"), true);
-                            Some((render::portrait(photo, &r, &title, accent), accent))
+                            Some(render::portrait(photo, &r, &title, accent))
                         }
                         _ => {
                             next = Some(render::stats(size.0, size.1, p.round(), &r, &clock(), bg.as_ref(), ACCENT));
@@ -453,10 +458,13 @@ fn worker(c: Candidate, sh: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
                     };
                 }
                 wait = READINGS_EVERY.saturating_sub(last_readings.elapsed()).min(Duration::from_millis(200));
-                if let Some((base, accent)) = &portrait {
-                    let due = min_gap.max(Duration::from_millis(83));
+                if let Some(base) = &portrait {
+                    let due = min_gap.max(Duration::from_millis(40));
                     if last_sent.elapsed() >= due {
-                        next = Some(render::orbit(base, start.elapsed().as_secs_f32(), *accent));
+                        let level = sh.lock().unwrap().rim.unwrap_or_else(|| {
+                            0.5 - 0.5 * (start.elapsed().as_secs_f32() * std::f32::consts::TAU / 7.0).cos()
+                        });
+                        next = Some(render::pulse_rim(base, level));
                         wait = due;
                     } else {
                         wait = due.saturating_sub(last_sent.elapsed());

@@ -22,6 +22,7 @@ const PKT_PROTOCOL_VERSION: u32 = 40;
 const PKT_CLIENT_NAME: u32 = 50;
 const PKT_DEVICE_LIST_UPDATED: u32 = 100;
 const PKT_UPDATE_LEDS: u32 = 1050;
+const PKT_UPDATE_SINGLE_LED: u32 = 1052;
 const PKT_SET_CUSTOM_MODE: u32 = 1100;
 const PKT_UPDATE_MODE: u32 = 1101;
 
@@ -131,6 +132,20 @@ impl Client {
             d.extend_from_slice(&c.to_le_bytes());
         }
         self.send(idx, PKT_UPDATE_LEDS, &d)
+    }
+
+    fn update_fusion(&mut self, idx: u32, last: &[u32], colors: &[u32]) -> Result<(), String> {
+        let changes = colors.iter().zip(last).enumerate().filter(|(_, (a, b))| a != b);
+        if last.len() != colors.len() || changes.clone().take(3).count() > 2 {
+            return self.update_leds(idx, colors);
+        }
+        for (i, (color, _)) in changes {
+            let mut data = [0; 8];
+            data[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            data[4..].copy_from_slice(&color.to_le_bytes());
+            self.send(idx, PKT_UPDATE_SINGLE_LED, &data)?;
+        }
+        self.count().map(|_| ())
     }
 
     /// Drain pending notifications without blocking.
@@ -414,6 +429,7 @@ pub fn leds_for(c: &Controller) -> Vec<Led> {
 pub type Shared = Arc<Mutex<Option<Client>>>;
 
 pub struct OpenRgbDevice {
+    fusion_frame: Option<Vec<u32>>,
     client: Shared,
     index: u32,
     custom_set: bool,
@@ -459,9 +475,15 @@ impl Driver for OpenRgbDevice {
         if !self.custom_set {
             c.set_custom_mode(self.index)?;
             self.custom_set = true;
+            if let Some(last) = &mut self.fusion_frame {
+                last.clear();
+            }
         }
         let colors: Vec<u32> = out.colors.iter().map(|c| c.to_colorref()).collect();
-        let r = c.update_leds(self.index, &colors);
+        let r = match &mut self.fusion_frame {
+            Some(last) => c.update_fusion(self.index, last, &colors).map(|_| *last = colors),
+            None => c.update_leds(self.index, &colors),
+        };
         if r.is_err() {
             *g = None;
         }
@@ -471,6 +493,8 @@ impl Driver for OpenRgbDevice {
     fn min_interval(&self) -> Duration {
         if self.saves {
             super::saved::MIN_INTERVAL
+        } else if self.fusion_frame.is_some() {
+            Duration::ZERO
         } else {
             Duration::from_millis(33)
         }
@@ -706,6 +730,7 @@ pub fn make(client: &Shared, index: u32, c: &Controller) -> (DeviceDesc, Box<dyn
     (
         desc,
         Box::new(OpenRgbDevice {
+            fusion_frame: (c.description == "RGB Fusion 2 SMBus").then(Vec::new),
             client: client.clone(),
             index,
             custom_set: false,

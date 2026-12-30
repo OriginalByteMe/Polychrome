@@ -99,7 +99,7 @@ impl EffectKind {
             EffectKind::Static => Params { single: true, colors: Some("Colour"), ..p },
             EffectKind::Breathing => Params {
                 colors: Some("Colours (one per breath)"),
-                variants: &["Together", "Fan by fan"],
+                variants: &["Together", "Fan by fan", "Fans then LCD"],
                 background: true,
                 speed: Some("Speed"),
                 ..p

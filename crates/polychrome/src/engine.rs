@@ -141,6 +141,14 @@ struct Live {
     headers: Vec<(u32, u32)>,
 }
 
+type HidOpen = Box<dyn FnOnce(&HidApi) -> Result<(DeviceDesc, Box<dyn Driver>), String> + Send>;
+
+struct HidScan {
+    api: HidApi,
+    present: HashSet<String>,
+    todo: Vec<(String, String, HidOpen)>,
+}
+
 pub struct Engine {
     settings: Arc<Mutex<Settings>>,
     hub: SharedHub,
@@ -148,7 +156,6 @@ pub struct Engine {
     live: Vec<Live>,
     failed: HashMap<String, (String, String, Instant)>,
     native_tried: bool,
-    api: Option<HidApi>,
     orgb: openrgb::Shared,
     orgb_status: String,
     orgb_last_try: Option<Instant>,
@@ -179,7 +186,6 @@ pub fn spawn(settings: Arc<Mutex<Settings>>, hub: SharedHub, snap: SharedSnapsho
                 live: Vec::new(),
                 failed: HashMap::new(),
                 native_tried: false,
-                api: None,
                 orgb: Arc::new(Mutex::new(None)),
                 orgb_status: "Not connected".into(),
                 orgb_last_try: None,
@@ -207,16 +213,28 @@ impl Engine {
             }
         }
         let mut last_scan: Option<Instant> = None;
+        let mut scan: Option<std::thread::JoinHandle<Option<HidScan>>> = None;
         let mut last_procs: Option<Instant> = None;
         loop {
             let tick_start = Instant::now();
+            if scan.as_ref().is_some_and(|job| job.is_finished()) {
+                match scan.take().unwrap().join() {
+                    Ok(Some(found)) => self.apply_hid(found),
+                    Ok(None) => {}
+                    Err(_) => log::error!("HID scan failed"),
+                }
+                self.snap.lock().unwrap().scanning = false;
+            }
             if !self.demo && last_scan.map(|t| t.elapsed() >= SCAN_EVERY).unwrap_or(true) {
                 self.snap.lock().unwrap().scanning = last_scan.is_none();
-                self.scan_hid();
+                if scan.is_none() {
+                    let have = self.live.iter().map(|l| l.desc.key.clone()).collect();
+                    let settings = self.settings.lock().unwrap().clone();
+                    scan = Some(std::thread::spawn(move || Self::scan_hid(have, settings)));
+                }
                 self.scan_native();
                 self.scan_openrgb();
                 last_scan = Some(Instant::now());
-                self.snap.lock().unwrap().scanning = false;
             }
             if last_procs
                 .map(|t| t.elapsed() >= Duration::from_secs(5))
@@ -316,28 +334,12 @@ impl Engine {
             .unwrap_or(true)
     }
 
-    fn scan_hid(&mut self) {
-        let api = match self.api.as_mut() {
-            Some(a) => {
-                let _ = a.refresh_devices();
-                a
-            }
-            None => match HidApi::new() {
-                Ok(a) => self.api.insert(a),
-                Err(e) => {
-                    log::error!("HID unavailable: {e}");
-                    return;
-                }
-            },
-        };
+    fn scan_hid(have: HashSet<String>, settings: Settings) -> Option<HidScan> {
+        let hid = HidApi::new().map_err(|e| log::error!("HID unavailable: {e}")).ok()?;
+        let api = &hid;
         // Everything present on the bus right now, by key.
         let mut present: HashSet<String> = HashSet::new();
-        let mut todo: Vec<(
-            String,
-            String,
-            Box<dyn FnOnce(&HidApi) -> Result<(DeviceDesc, Box<dyn Driver>), String>>,
-        )> = Vec::new();
-        let have: HashSet<String> = self.live.iter().map(|l| l.desc.key.clone()).collect();
+        let mut todo: Vec<(String, String, HidOpen)> = Vec::new();
 
         for f in razer::scan(api) {
             present.insert(f.key.clone());
@@ -350,7 +352,6 @@ impl Engine {
                 ));
             }
         }
-        let settings = self.settings.lock().unwrap().clone();
         for (key, path, pid) in aura::scan(api) {
             present.insert(key.clone());
             if !have.contains(&key) {
@@ -460,6 +461,10 @@ impl Engine {
             }
         }
 
+        Some(HidScan { api: hid, present, todo })
+    }
+
+    fn apply_hid(&mut self, HidScan { api, present, todo }: HidScan) {
         // Unplugged devices.
         self.live.retain(|l| {
             let keep = l.origin != Origin::Hid || present.contains(&l.desc.key);
@@ -475,8 +480,7 @@ impl Engine {
             if !self.may_retry(&key) {
                 continue;
             }
-            let api = self.api.as_ref().unwrap();
-            match open(api) {
+            match open(&api) {
                 Ok((desc, driver)) => self.add(desc, driver, Origin::Hid),
                 Err(e) => self.fail(&key, &name, e),
             }
@@ -759,6 +763,7 @@ impl Engine {
         let act = |k: ChromaKind| active.get(&k).map(|(a, g)| (a.as_str(), g.as_slice()));
         let mut views = Vec::with_capacity(self.live.len());
         let mut dead = Vec::new();
+        let mut rim = None;
         for (idx, l) in self.live.iter_mut().enumerate() {
             let s = settings.device_or_default(&l.desc.key);
             // Resizable zones (Aura ARGB headers).
@@ -811,7 +816,7 @@ impl Engine {
                     let n = l.desc.leds.len();
                     let rings: Vec<u16> = l.desc.leds.iter().map(|x| x.ring).collect();
                     let mut c = vec![Rgb::BLACK; n];
-                    effects::render_fx_in(&bg.fx, &(0..n).collect::<Vec<_>>(), &geom.centres, &rings, t, &live_in, &mut c, bg.frame());
+                    rim = effects::render_fx_in(&bg.fx, &(0..n).collect::<Vec<_>>(), &geom.centres, &rings, t, &live_in, &mut c, bg.frame()).or(rim);
                     (c, Hint::Frame, format!("Background: {}", bg.fx.effect.label()))
                 }
                 (_, None) => {
@@ -821,8 +826,10 @@ impl Engine {
                             (c, h, format!("Built-in effect: {}", hw.mode))
                         }
                         None => {
-                        let (c, h) = effects::render_user(&l.desc, &geom.centres, &s, t, &live_in);
-                    (c, h, format!("Your effect: {}", s.fx.effect.label()))
+                            let (c, h, level) = effects::render_user(&l.desc, &geom.centres, &s, t, &live_in);
+                            rim = level.or(rim);
+                            let label = if level.is_some() { "Fans then LCD" } else { s.fx.effect.label() };
+                            (c, h, format!("Your effect: {label}"))
                         }
                     }
                 }
@@ -895,6 +902,7 @@ impl Engine {
                 format!("stopped responding: {err}"),
             );
         }
+        crate::panels::set_rim(rim);
         let mut snap = self.snap.lock().unwrap();
         snap.devices = views;
         snap.failed = self

@@ -246,22 +246,18 @@ pub fn portrait(mut img: RgbaImage, readings: &[Reading], title: &str, accent: [
     img
 }
 
-pub fn orbit(base: &RgbaImage, seconds: f32, accent: [u8; 3]) -> RgbaImage {
+pub fn pulse_rim(base: &RgbaImage, level: f32) -> RgbaImage {
     let mut img = base.clone();
     let s = img.width() as f32 / 240.0;
-    let phase = seconds * std::f32::consts::TAU / 14.0;
+    let purple = [185., 65., 255.].map(|c| (c * (0.09 + 0.91 * level)) as u8);
     for (x, y, p) in img.enumerate_pixels_mut() {
         let (dx, dy) = ((x as f32 + 0.5) / s - 120.0, (y as f32 + 0.5) / s - 120.0);
         let radius = (dx * dx + dy * dy).sqrt();
         if !(108.0..120.0).contains(&radius) {
             continue;
         }
-        let angle = phase - dy.atan2(dx);
-        let tail = angle.rem_euclid(std::f32::consts::PI);
-        let d = (radius - 116.5).abs();
-        let glow = (1.0 - tail / 2.7).max(0.0).powi(2);
-        blend(p, accent, (2.0 - d).clamp(0.0, 1.0) * (0.18 + glow) + glow * (1.0 - d / 8.0) * 0.45);
-        blend(p, [255; 3], 3.2 - d.hypot(tail.min(std::f32::consts::PI - tail) * radius));
+        let edge = (radius - 108.0) / 6.0;
+        blend(p, purple, edge * edge);
     }
     img
 }
@@ -271,14 +267,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn orbit_moves_without_covering_the_portrait_or_readings() {
+    fn rim_pulses_as_one_without_covering_the_portrait_or_readings() {
         let photo = RgbaImage::from_pixel(240, 240, Rgba([196, 137, 91, 255]));
         let fan = Reading { label: "Fan #1".into(), value: "1750 RPM".into(), frac: None };
         let base = portrait(photo.clone(), &[fan], "Strata", [95, 229, 220]);
-        let a = orbit(&base, 0.0, [95, 229, 220]);
-        let b = orbit(&base, 2.0, [95, 229, 220]);
+        let a = pulse_rim(&base, 0.0);
+        let b = pulse_rim(&base, 1.0);
         assert_eq!(a.get_pixel(105, 90), photo.get_pixel(105, 90));
-        assert!(a.enumerate_pixels().filter(|(x, y, p)| b.get_pixel(*x, *y) != *p).count() > 100);
+        for (x, y) in [(120, 3), (120, 236), (3, 120), (236, 120)] {
+            assert_eq!(b.get_pixel(x, y), &Rgba([185, 65, 255, 255]));
+            assert!(a.get_pixel(x, y)[2] < 30);
+        }
         assert_eq!(a.get_pixel(0, 0), &Rgba([0, 0, 0, 255]));
         assert!(a.enumerate_pixels().any(|(_, y, p)| y > 150 && p[2] > 220));
     }
