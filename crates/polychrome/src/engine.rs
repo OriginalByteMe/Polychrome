@@ -717,7 +717,8 @@ impl Engine {
         }
         let t = self.start.elapsed().as_secs_f32();
         let settings = self.settings.lock().unwrap().clone();
-        if self.obs.0.map(|w| w.elapsed() >= Duration::from_secs(1)).unwrap_or(true) {
+        let refresh = self.obs.0.map(|w| w.elapsed() >= Duration::from_secs(1)).unwrap_or(true);
+        if refresh {
             self.obs = (Some(Instant::now()), if self.obs_running { crate::obs::read() } else { None });
             self.cpu_temp = settings.hot_at.and_then(|_| crate::sensors::pc_stats().cpu_temp);
         }
@@ -749,6 +750,12 @@ impl Engine {
                 .collect();
             (active, sessions)
         };
+        if refresh {
+            let game = active.iter().min_by_key(|(kind, _)| *kind).map(|(_, (title, _))| (title.clone(), [255, 175, 95]))
+                .or_else(|| settings.game_colors.iter().find(|(exe, _)| self.running.contains(exe))
+                    .map(|(exe, color)| (exe.trim_end_matches(".exe").to_string(), *color)));
+            crate::panels::set_game(game);
+        }
         let act = |k: ChromaKind| active.get(&k).map(|(a, g)| (a.as_str(), g.as_slice()));
         let mut views = Vec::with_capacity(self.live.len());
         let mut dead = Vec::new();

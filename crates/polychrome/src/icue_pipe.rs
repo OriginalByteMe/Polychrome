@@ -461,20 +461,7 @@ fn bootstrap(boot_in: Pipe, pending: Arc<Pending>, sink: Sink, games: Arc<Mutex<
 
 /// "game (iCUE)" from the game's exe name.
 fn game_title(pid: u32) -> String {
-    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
-    let mut name = None;
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if !h.is_null() {
-            let mut buf = [0u16; 1024];
-            let mut len = buf.len() as u32;
-            if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 {
-                let p = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
-                name = p.file_stem().map(|s| s.to_string_lossy().into_owned());
-            }
-            CloseHandle(h);
-        }
-    }
+    let name = crate::procs::process_path(pid).and_then(|p| Some(p.file_stem()?.to_string_lossy().into_owned()));
     format!("{} (iCUE)", name.unwrap_or_else(|| format!("Game {pid}")))
 }
 

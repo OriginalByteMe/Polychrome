@@ -152,8 +152,11 @@ pub fn decode_to(path: &Path, fit: Fit, w: u32, h: u32) -> Result<Media, String>
         _ => {}
     }
     if raw.is_empty() {
-        let img = image::load_from_memory(&data).map_err(e)?.to_rgba8();
-        raw.push((img, 0));
+        let mut decoder = image::ImageReader::with_format(Cursor::new(&data), fmt).into_decoder().map_err(e)?;
+        let orientation = image::ImageDecoder::orientation(&mut decoder).unwrap_or(image::metadata::Orientation::NoTransforms);
+        let mut img = image::DynamicImage::from_decoder(decoder).map_err(e)?;
+        img.apply_orientation(orientation);
+        raw.push((img.into_rgba8(), 0));
     }
     // Browsers treat tiny GIF delays as 100 ms; so do we.
     let delays: Vec<u32> = raw

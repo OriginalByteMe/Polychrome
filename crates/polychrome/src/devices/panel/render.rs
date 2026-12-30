@@ -209,9 +209,79 @@ pub fn stats(
     img
 }
 
+pub fn portrait(mut img: RgbaImage, readings: &[Reading], title: &str, accent: [u8; 3]) -> RgbaImage {
+    let s = img.width() as f32 / 240.0;
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (dx, dy) = ((x as f32 + 0.5) / s - 120.0, (y as f32 + 0.5) / s - 120.0);
+        if dx * dx + dy * dy > 120.0 * 120.0 {
+            *p = Rgba([0, 0, 0, 255]);
+        } else {
+            let shade = ((dy - 8.0) / 48.0).max((-dy - 73.0) / 33.0).clamp(0.0, 1.0);
+            blend(p, [4, 12, 23], shade * 0.88);
+        }
+    }
+    let mut center = |text: &str, x: f32, y: f32, px: f32, width: f32, color| {
+        let mut text: String = text.chars().take(32).collect();
+        if text_width(&text, px) > width {
+            while text_width(&text, px) > width - px {
+                text.pop();
+            }
+            text.push('…');
+        }
+        let left = x - text_width(&text, px) * 0.5;
+        for offset in [0.0, 0.55] {
+            draw_text(&mut img, &text, (left + offset) * s, y * s, px * s, color);
+        }
+    };
+    center(title, 120.0, 14.0, 19.0, 106.0, [255; 3]);
+    for (i, r) in readings.iter().take(2).enumerate() {
+        let x = if readings.len() == 1 { 120.0 } else { 76.0 + i as f32 * 88.0 };
+        center(&r.label, x, 147.0, 16.0, 80.0, accent.map(|c| c.max(108)));
+        let px = 31.0_f32.min(81.0 / text_width(&r.value, 1.0));
+        center(&r.value, x, 163.0, px, 82.0, [255; 3]);
+    }
+    if let Some(r) = readings.get(2) {
+        center(&format!("{}  {}", r.label, r.value), 120.0, 197.0, 17.0, 131.0, [243, 248, 255]);
+    }
+    img
+}
+
+pub fn orbit(base: &RgbaImage, seconds: f32, accent: [u8; 3]) -> RgbaImage {
+    let mut img = base.clone();
+    let s = img.width() as f32 / 240.0;
+    let phase = seconds * std::f32::consts::TAU / 14.0;
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (dx, dy) = ((x as f32 + 0.5) / s - 120.0, (y as f32 + 0.5) / s - 120.0);
+        let radius = (dx * dx + dy * dy).sqrt();
+        if !(108.0..120.0).contains(&radius) {
+            continue;
+        }
+        let angle = phase - dy.atan2(dx);
+        let tail = angle.rem_euclid(std::f32::consts::PI);
+        let d = (radius - 116.5).abs();
+        let glow = (1.0 - tail / 2.7).max(0.0).powi(2);
+        blend(p, accent, (2.0 - d).clamp(0.0, 1.0) * (0.18 + glow) + glow * (1.0 - d / 8.0) * 0.45);
+        blend(p, [255; 3], 3.2 - d.hypot(tail.min(std::f32::consts::PI - tail) * radius));
+    }
+    img
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orbit_moves_without_covering_the_portrait_or_readings() {
+        let photo = RgbaImage::from_pixel(240, 240, Rgba([196, 137, 91, 255]));
+        let fan = Reading { label: "Fan #1".into(), value: "1750 RPM".into(), frac: None };
+        let base = portrait(photo.clone(), &[fan], "Strata", [95, 229, 220]);
+        let a = orbit(&base, 0.0, [95, 229, 220]);
+        let b = orbit(&base, 2.0, [95, 229, 220]);
+        assert_eq!(a.get_pixel(105, 90), photo.get_pixel(105, 90));
+        assert!(a.enumerate_pixels().filter(|(x, y, p)| b.get_pixel(*x, *y) != *p).count() > 100);
+        assert_eq!(a.get_pixel(0, 0), &Rgba([0, 0, 0, 255]));
+        assert!(a.enumerate_pixels().any(|(_, y, p)| y > 150 && p[2] > 220));
+    }
 
     #[test]
     fn grid_shapes() {

@@ -139,6 +139,10 @@ impl PanelsUi {
                         ui.label(RichText::new(n).color(MUTED).size(12.5));
                         ui.checkbox(&mut c.picture_behind, "Picture behind");
                     });
+                    if v.round && c.picture_behind {
+                        ui.checkbox(&mut c.showcase, "Animated portrait")
+                            .on_hover_text("Keeps the first two readings in view and cycles the rest every five seconds. Shows games, Strata and HomeTune activity.");
+                    }
                     if self.open_readings.as_deref() == Some(v.key.as_str()) {
                         readings_picker(ui, &v.key, &mut c.readings);
                     }

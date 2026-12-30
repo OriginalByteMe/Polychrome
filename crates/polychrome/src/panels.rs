@@ -45,6 +45,7 @@ pub struct PanelCfg {
     pub readings: Vec<String>,
     /// Draw the readings over the (dimmed) picture.
     pub picture_behind: bool,
+    pub showcase: bool,
     pub brightness: u8,
     /// Number displays: what to show (None: the display's first choice).
     pub readout: Option<Readout>,
@@ -64,6 +65,7 @@ impl Default for PanelCfg {
             fit: Fit::Fill,
             readings: Vec::new(),
             picture_behind: true,
+            showcase: false,
             brightness: 80,
             readout: None,
             readout_cycle: false,
@@ -83,6 +85,7 @@ pub struct View {
     pub connected: bool,
     pub size: Option<(u32, u32)>,
     pub streams: bool,
+    pub round: bool,
     pub has_builtin: bool,
     pub status: String,
     pub ok: bool,
@@ -95,6 +98,7 @@ pub struct View {
 
 #[derive(Default)]
 struct Shared {
+    game: Option<(String, [u8; 3])>,
     views: BTreeMap<String, View>,
     cfg: BTreeMap<String, PanelCfg>,
     running: HashMap<String, Arc<AtomicBool>>,
@@ -143,6 +147,10 @@ pub fn start(virtual_only: bool) {
 
 pub fn views() -> Vec<View> {
     shared().lock().unwrap().views.values().cloned().collect()
+}
+
+pub fn set_game(game: Option<(String, [u8; 3])>) {
+    shared().lock().unwrap().game = game;
 }
 
 pub fn cfg(key: &str) -> PanelCfg {
@@ -196,6 +204,7 @@ fn manager(sh: Arc<Mutex<Shared>>, virtual_only: bool) {
                     connected: true,
                     size: None,
                     streams: true,
+                    round: false,
                     has_builtin: false,
                     status: String::new(),
                     ok: true,
@@ -309,6 +318,7 @@ fn worker(c: Candidate, sh: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
     set_view(&sh, &c.key, |v| {
         v.size = if readouts.is_empty() { Some(size) } else { None };
         v.streams = streams;
+        v.round = p.round();
         v.has_builtin = has_builtin;
         v.readouts = readouts.clone();
     });
@@ -331,6 +341,8 @@ fn worker(c: Candidate, sh: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
     let mut index = 0usize;
     let mut last_sent = Instant::now() - Duration::from_secs(60);
     let mut last_readings = Instant::now() - Duration::from_secs(60);
+    let start = Instant::now();
+    let mut portrait = None;
     let mut last_preview = Instant::now() - Duration::from_secs(60);
     let mut preview_n = 0u64;
     let mut failed = false;
@@ -413,6 +425,7 @@ fn worker(c: Candidate, sh: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
                 }
             },
             Source::Readings => {
+                let showcase = cfg.showcase && cfg.picture_behind && p.round() && size.0 == size.1;
                 if last_readings.elapsed() >= READINGS_EVERY {
                     last_readings = Instant::now();
                     let bg = if cfg.picture_behind {
@@ -420,11 +433,35 @@ fn worker(c: Candidate, sh: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
                     } else {
                         None
                     };
-                    let r = readings(&cfg.readings);
-                    next = Some(render::stats(size.0, size.1, p.round(), &r, &clock(), bg.as_ref(), ACCENT));
-                    status(&sh, &c.key, "Showing live readings", true);
+                    let mut r = readings(&cfg.readings, showcase);
+                    portrait = match bg {
+                        Some(photo) if showcase => {
+                            let game = sh.lock().unwrap().game.clone();
+                            let (title, accent) = activity(game);
+                            if r.len() > 3 {
+                                let index = (start.elapsed().as_secs() / 5) as usize % (r.len() - 2);
+                                r.swap(2, 2 + index);
+                            }
+                            status(&sh, &c.key, format!("Showcase · {title}"), true);
+                            Some((render::portrait(photo, &r, &title, accent), accent))
+                        }
+                        _ => {
+                            next = Some(render::stats(size.0, size.1, p.round(), &r, &clock(), bg.as_ref(), ACCENT));
+                            status(&sh, &c.key, "Showing live readings", true);
+                            None
+                        }
+                    };
                 }
                 wait = READINGS_EVERY.saturating_sub(last_readings.elapsed()).min(Duration::from_millis(200));
+                if let Some((base, accent)) = &portrait {
+                    let due = min_gap.max(Duration::from_millis(83));
+                    if last_sent.elapsed() >= due {
+                        next = Some(render::orbit(base, start.elapsed().as_secs_f32(), *accent));
+                        wait = due;
+                    } else {
+                        wait = due.saturating_sub(last_sent.elapsed());
+                    }
+                }
             }
         }
 
@@ -514,14 +551,19 @@ pub fn short_name(name: &str) -> &str {
 
 /// The readings to show: the chosen ones, or CPU and GPU temperatures and
 /// the first two fans.
-pub fn readings(ids: &[String]) -> Vec<render::Reading> {
+fn readings(ids: &[String], showcase: bool) -> Vec<render::Reading> {
     let all = crate::readings::list();
     let pick: Vec<String> = if ids.is_empty() { default_ids(&all) } else { ids.to_vec() };
     pick.iter()
         .filter_map(|id| all.iter().find(|r| &r.0 == id))
-        .map(|(_, name, unit, v)| render::Reading {
-            label: short_name(name).to_string(),
-            value: v.map(|v| unit.format(v)).unwrap_or_else(|| "–".into()),
+        .map(|(id, name, unit, v)| render::Reading {
+            label: match (showcase, unit) {
+                (true, Unit::Celsius) if id.starts_with("/gpu") => "GPU".into(),
+                (true, Unit::Celsius) if id.starts_with("/amdcpu/") || id.starts_with("/intelcpu/") => "CPU".into(),
+                _ => short_name(name).to_string(),
+            },
+            value: v.map(|v| if showcase && *unit == Unit::Celsius { format!("{v:.0}°C") } else { unit.format(v) })
+                .unwrap_or_else(|| "–".into()),
             frac: match unit {
                 Unit::Celsius | Unit::Percent => v.map(|v| v / 100.0),
                 _ => None,
@@ -542,6 +584,56 @@ pub fn default_ids(all: &[(String, String, Unit, Option<f32>)]) -> Vec<String> {
     }
     out.extend(all.iter().filter(|r| r.2 == Unit::Rpm).take(2).map(|r| r.0.clone()));
     out
+}
+
+fn activity(game: Option<(String, [u8; 3])>) -> (String, [u8; 3]) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    let path = crate::procs::process_path(pid).unwrap_or_default();
+    if let Some(active) = foreground(&path, game) {
+        return active;
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let output = PathBuf::from(local).join("HomeTune/output");
+        if training(&output) {
+            return ("Training".into(), [255, 157, 94]);
+        }
+    }
+    (clock(), [73, 237, 222])
+}
+
+fn foreground(path: &std::path::Path, game: Option<(String, [u8; 3])>) -> Option<(String, [u8; 3])> {
+    if path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("strata-desktop.exe")) {
+        return Some(("Strata".into(), [175, 159, 255]));
+    }
+    game.or_else(|| {
+        let mut parts = path.iter().skip_while(|n| !n.eq_ignore_ascii_case("steamapps"));
+        parts.next()?;
+        if !parts.next()?.eq_ignore_ascii_case("common") {
+            return None;
+        }
+        Some((parts.next()?.to_string_lossy().into_owned(), [108, 193, 255]))
+    })
+}
+
+#[test]
+fn foreground_activity_uses_the_game_folder_and_ignores_unrelated_apps() {
+    use std::path::Path;
+    let game = Path::new("D:/Steam/SteamApps/common/Space Arena/bin/client.exe");
+    assert_eq!(foreground(game, None).unwrap().0, "Space Arena");
+    assert_eq!(foreground(Path::new("Strata-Desktop.exe"), None).unwrap().0, "Strata");
+    assert_eq!(foreground(Path::new("hometune.exe"), None), None);
+}
+
+fn training(output: &std::path::Path) -> bool {
+    let Some(run) = std::fs::read_dir(output).into_iter().flatten().flatten()
+        .filter_map(|e| Some((e.file_name().to_str()?.strip_prefix("run_")?.parse::<u64>().ok()?, e.path())))
+        .max() else { return false };
+    std::fs::read_dir(run.1.join("act_spill")).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_prefix("strata_act_spill_")?.strip_suffix(".bin")?.parse().ok())
+        .filter_map(crate::procs::process_path)
+        .any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("hometune.exe")))
 }
 
 fn clock() -> String {

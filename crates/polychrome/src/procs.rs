@@ -62,9 +62,6 @@ pub fn conflicting(running: &[String]) -> Vec<String> {
 
 /// Full paths of running processes with this exe name (lower case).
 pub fn process_paths(exe: &str) -> Vec<std::path::PathBuf> {
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
     let mut out = Vec::new();
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -77,15 +74,7 @@ pub fn process_paths(exe: &str) -> Vec<std::path::PathBuf> {
             loop {
                 let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
                 if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(exe) {
-                    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID);
-                    if !h.is_null() {
-                        let mut buf = [0u16; 1024];
-                        let mut len = buf.len() as u32;
-                        if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 {
-                            out.push(String::from_utf16_lossy(&buf[..len as usize]).into());
-                        }
-                        CloseHandle(h);
-                    }
+                    out.extend(process_path(e.th32ProcessID));
                 }
                 if Process32NextW(snap, &mut e) == 0 {
                     break;
@@ -95,6 +84,23 @@ pub fn process_paths(exe: &str) -> Vec<std::path::PathBuf> {
         CloseHandle(snap);
     }
     out
+}
+
+pub fn process_path(pid: u32) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(h);
+        (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]).into())
+    }
 }
 
 /// Is Fan Control (Rem0o) running? It sets the same fan controls.
