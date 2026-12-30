@@ -779,6 +779,14 @@ impl App {
                 ui.label(RichText::new("Games with Razer Chroma support send their lighting to Polychrome.").color(MUTED));
                 ui.add_space(6.0);
 
+                let mut rules = self.settings.lock().unwrap().clone();
+                if lighting_rules(ui, &mut rules, crate::sensors::pc_stats().cpu_temp) {
+                    let mut settings = self.settings.lock().unwrap();
+                    settings.hot_at = rules.hot_at;
+                    settings.game_colors = rules.game_colors;
+                    drop(settings);
+                    self.mark_dirty();
+                }
                 section(ui, "Chroma SDK REST API", |ui| {
                     match rest {
                         ServerStatus::Listening(p) => {
@@ -1806,6 +1814,60 @@ fn pill(ui: &mut egui::Ui, label: &str, color: Color32, tip: &str) {
         })
         .response
         .on_hover_text(tip);
+}
+
+fn lighting_rules(ui: &mut egui::Ui, s: &mut Settings, cpu: Option<f32>) -> bool {
+    let before = (s.hot_at, s.game_colors.clone());
+    section(ui, "Lighting rules", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let mut on = s.hot_at.is_some();
+            if ui.checkbox(&mut on, "Override lighting when the CPU gets hot").changed() {
+                s.hot_at = on.then_some(75);
+            }
+            if let Some(start) = &mut s.hot_at {
+                ui.add(egui::Slider::new(start, 40..=95).suffix(" °C"));
+                match cpu {
+                    Some(t) => ui.label(format!("Now {t:.0} °C")),
+                    None => ui.colored_label(AMBER, "CPU temperature unavailable"),
+                };
+            }
+        });
+        if let Some(t) = s.hot_at {
+            ui.label(RichText::new(format!("Amber at {t} °C, fading to red at {} °C. Overrides game effects too.", u16::from(t) + 10)).color(MUTED));
+        }
+        ui.separator();
+        ui.label("Use a colour while a game runs. Live game effects take priority.");
+        s.game_colors.retain(|exe, color| {
+            ui.push_id(exe, |ui| ui.horizontal(|ui| {
+                egui::color_picker::color_edit_button_srgb(ui, color);
+                ui.label(exe);
+                !ui.small_button("Remove").clicked()
+            }).inner).inner
+        });
+        if ui.button("Choose game…").clicked() {
+            if let Some(path) = rfd::FileDialog::new().add_filter("Game", &["exe"]).pick_file() {
+                if let Some(name) = path.file_name() {
+                    s.game_colors.entry(name.to_string_lossy().to_ascii_lowercase()).or_insert([68, 214, 154]);
+                }
+            }
+        }
+    });
+    before.0 != s.hot_at || before.1 != s.game_colors
+}
+
+#[test]
+fn game_panel_shows_saved_rules_and_missing_cpu() {
+    let mut settings = Settings::default();
+    settings.hot_at = Some(75);
+    settings.game_colors.insert("arena.exe".into(), [1, 2, 3]);
+    let output = egui::Context::default().run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| { lighting_rules(ui, &mut settings, None); });
+    });
+    let labels: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(t) => Some(t.galley.text()),
+        _ => None,
+    }).collect();
+    assert!(labels.contains(&"arena.exe") && labels.contains(&"CPU temperature unavailable"));
 }
 
 fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {

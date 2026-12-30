@@ -50,8 +50,7 @@ pub fn process_names() -> Vec<String> {
 }
 
 /// Friendly names of conflicting programs that are running.
-pub fn conflicting() -> Vec<String> {
-    let running = process_names();
+pub fn conflicting(running: &[String]) -> Vec<String> {
     let mut found: Vec<String> = KNOWN
         .iter()
         .filter(|(exe, _)| running.iter().any(|r| r == exe))

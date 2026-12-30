@@ -99,6 +99,7 @@ impl EffectKind {
             EffectKind::Static => Params { single: true, colors: Some("Colour"), ..p },
             EffectKind::Breathing => Params {
                 colors: Some("Colours (one per breath)"),
+                variants: &["Together", "Fan by fan"],
                 background: true,
                 speed: Some("Speed"),
                 ..p
@@ -352,6 +353,7 @@ pub struct Fx {
     pub density: f32,
     pub reverse: bool,
     pub variant: u8,
+    pub leds_per_fan: u16,
     /// Share of the spectrum visible at once (Wheel), 0.05..1.
     pub spread: f32,
     /// Temperature effect: the sensor id ("" = the CPU) and the range
@@ -374,6 +376,7 @@ impl Default for Fx {
             density: 0.35,
             reverse: false,
             variant: 0,
+            leds_per_fan: 0,
             spread: 1.0,
             temp_sensor: String::new(),
             temp_lo: 40.0,
@@ -414,6 +417,7 @@ impl Fx {
             || defaults.iter().any(|d| self.colors == d.to_vec())
             || self.colors.len() == 1;
         self.effect = e;
+        self.variant = 0;
         if matches!(e, EffectKind::Fire | EffectKind::AudioMeter | EffectKind::Temperature)
             && !(180.0..360.0).contains(&self.direction)
         {
@@ -500,6 +504,8 @@ impl Default for DeviceSettings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub game_colors: BTreeMap<String, Color>,
+    pub hot_at: Option<u8>,
     pub devices: BTreeMap<String, DeviceSettings>,
     pub close_to_tray: bool,
     pub openrgb: bool,
@@ -535,6 +541,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            game_colors: BTreeMap::new(),
+            hot_at: None,
             devices: BTreeMap::new(),
             close_to_tray: true,
             animated_backdrop: false,

@@ -143,12 +143,29 @@ pub fn render_fx_in(fx: &Fx, idx: &[usize], world: &[(f32, f32)], rings: &[u16],
         EffectKind::Off => (0..idx.len()).for_each(|k| put(k, Rgb::BLACK)),
         EffectKind::Static | EffectKind::Custom => (0..idx.len()).for_each(|k| put(k, rgb(p[0]))),
         EffectKind::Breathing => {
-            let cycle = 4.0 / sp;
-            let n = (t / cycle).floor() as usize;
-            let phase = (t / cycle).fract();
-            let v = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
-            let c = bg.lerp(rgb(p[n % p.len()]), v);
-            (0..idx.len()).for_each(|k| put(k, c));
+            let breath = |delay: f32| {
+                let phase = (t * sp / 4.0 - delay).rem_euclid(p.len() as f32);
+                let v = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+                bg.lerp(rgb(p[phase as usize % p.len()]), v)
+            };
+            if fx.variant != 1 {
+                let c = breath(0.0);
+                (0..idx.len()).for_each(|k| put(k, c));
+                return;
+            }
+            let group = fx.leds_per_fan as usize;
+            let mut fans: Vec<_> = idx.iter().filter_map(|&j| rings.get(j).copied()).filter(|&r| r != 0).collect();
+            fans.sort_unstable();
+            fans.dedup();
+            for (k, &i) in idx.iter().enumerate() {
+                let ring = rings.get(i).copied().unwrap_or(0);
+                let delay = if group > 0 {
+                    (k / group) as f32 / idx.len().div_ceil(group) as f32
+                } else {
+                    fans.binary_search(&ring).map_or(0.0, |n| n as f32 / fans.len() as f32)
+                };
+                put(k, breath(delay));
+            }
         }
         EffectKind::Spectrum => {
             let c = pal(&p, t * sp * 0.08 * 6.0 / p.len().max(1) as f32, true);
@@ -489,7 +506,7 @@ pub fn render_user(desc: &DeviceDesc, world: &[(f32, f32)], s: &DeviceSettings, 
         match fx.effect {
             EffectKind::Off => Hint::Off,
             EffectKind::Static => Hint::Static(rgb(p[0])),
-            EffectKind::Breathing if p.len() == 1 && fx.color2 == [0, 0, 0] => Hint::Breathing(rgb(p[0]), fx.speed.max(0.05)),
+            EffectKind::Breathing if fx.variant == 0 && p.len() == 1 && fx.color2 == [0, 0, 0] => Hint::Breathing(rgb(p[0]), fx.speed.max(0.05)),
             EffectKind::Spectrum if p == crate::settings::RAINBOW => Hint::Spectrum(fx.speed.max(0.05)),
             EffectKind::Custom => uniform().map(Hint::Static).unwrap_or(Hint::Frame),
             _ => Hint::Frame,
@@ -725,6 +742,20 @@ mod tests {
                 assert_eq!(*c, Rgb::new(255, 0, 0), "{}", l.name);
             }
         }
+    }
+
+    #[test]
+    fn breeze_moves_between_fans_and_keeps_a_ring_together() {
+        let mut fx = Fx { effect: EffectKind::Breathing, variant: 1, color: [80, 160, 240], ..Default::default() };
+        let mut out = [Rgb::BLACK; 4];
+        let blue = Rgb::new(80, 160, 240);
+        for (t, expected) in [(0.0, [Rgb::BLACK, blue]), (2.0, [blue, Rgb::BLACK])] {
+            render_fx(&fx, &[0, 1, 2, 3], &[(0., 0.); 4], &[1, 1, 2, 2], t, &Live::default(), &mut out);
+            assert_eq!(out, [expected[0], expected[0], expected[1], expected[1]]);
+        }
+        fx.leds_per_fan = 2;
+        render_fx(&fx, &[0, 1, 2, 3], &[(0., 0.); 4], &[], 0.0, &Live::default(), &mut out);
+        assert_eq!(out, [Rgb::BLACK, Rgb::BLACK, blue, blue]);
     }
 
     #[test]

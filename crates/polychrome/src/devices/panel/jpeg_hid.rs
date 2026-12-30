@@ -96,6 +96,9 @@ struct JpegHid {
 
 impl JpegHid {
     fn open(paths: &[std::ffi::CString], kind: Kind, size: u32, round: bool, fps: f32) -> Result<JpegHid, String> {
+        if kind == Kind::IdCooling && crate::procs::process_names().iter().any(|p| p == "id-cooling.exe") {
+            return Err("Quit ID-COOLING before enabling its screen.".into());
+        }
         let api = hidapi::HidApi::new().map_err(|e| e.to_string())?;
         let mut last = "no HID interface".to_string();
         for p in paths {
@@ -117,10 +120,7 @@ impl JpegHid {
 
     fn start(&mut self) -> Result<(), String> {
         match self.kind {
-            Kind::IdCooling => {
-                self.send(&crt(b"DIS", &[]))?;
-                self.send(&crt(b"LIG", &[0x00, 0x00, 0x19]))
-            }
+            Kind::IdCooling => self.send(&crt(b"DIS", &[0, 0, 1])),
             Kind::AsRock => {
                 let reply = self.ask("conn", None)?.ok_or("the screen did not answer")?;
                 if status(&reply).as_deref() != Some("200") {
@@ -244,7 +244,11 @@ impl Panel for JpegHid {
             return Ok(());
         }
         // Chunk counts are a single byte on ASUS: at most 255 x 1000 bytes.
-        let jpeg = super::jpeg_max(frame, 85, 250_000)?;
+        let limit = if self.kind == Kind::IdCooling { u16::MAX as usize - 32 } else { 250_000 };
+        let jpeg = super::jpeg_max(frame, 85, limit)?;
+        if jpeg.len() > limit {
+            return Err("JPEG exceeds the screen's frame size".into());
+        }
         for r in frame_reports(self.kind, &jpeg, stamp()) {
             self.dev.write(&r).map_err(|e| format!("frame: {e}"))?;
         }
@@ -252,6 +256,9 @@ impl Panel for JpegHid {
     }
 
     fn set_brightness(&mut self, pct: u8) -> Result<(), String> {
+        if self.kind == Kind::IdCooling {
+            return self.send(&backlight(pct));
+        }
         if self.kind == Kind::Asus {
             self.brightness = Some(pct.min(100));
             self.post("brightness", Some(&format!(r#"{{"value":{}}}"#, pct.min(100))))?;
@@ -282,6 +289,10 @@ fn crt(cmd: &[u8; 3], args: &[u8]) -> Vec<u8> {
     v.extend_from_slice(cmd);
     v.extend_from_slice(args);
     v
+}
+
+fn backlight(pct: u8) -> Vec<u8> {
+    crt(b"LIG", &[0, 0, pct.min(100)])
 }
 
 fn stamp() -> u8 {
@@ -431,6 +442,13 @@ mod tests {
         assert!(r.iter().all(|x| x.len() == REPORT));
         let a = frame_reports(Kind::AsRock, &jpeg, 42);
         assert_eq!(a[0][4], 0);
+    }
+
+    #[test]
+    fn id_cooling_backlight_is_a_percentage_after_the_two_reserved_bytes() {
+        for (input, expected) in [(0, 0), (48, 48), (100, 100), (255, 100)] {
+            assert_eq!(backlight(input), [0, 67, 82, 84, 0, 0, 76, 73, 71, 0, 0, expected]);
+        }
     }
 
     #[test]

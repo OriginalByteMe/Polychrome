@@ -19,6 +19,34 @@ const SCAN_EVERY: Duration = Duration::from_secs(2);
 const RETRY_FAILED: Duration = Duration::from_secs(10);
 const OPENRGB_RETRY: Duration = Duration::from_secs(5);
 
+fn lighting_rule(settings: &Settings, running: &[String], cpu: Option<f32>, playing: bool) -> Option<(Rgb, String)> {
+    if let (Some(start), Some(temp)) = (settings.hot_at, cpu) {
+        let start = start as f32;
+        if temp >= start {
+            let color = Rgb::new(255, 140, 0).lerp(Rgb::new(255, 0, 0), effects::temp_frac(temp, start, start + 10.0));
+            return Some((color, format!("CPU {temp:.0} °C")));
+        }
+    }
+    if playing {
+        return None;
+    }
+    settings.game_colors.iter().find(|(exe, _)| running.contains(exe))
+        .map(|(exe, color)| (effects::rgb(*color), format!("Game colour: {exe}")))
+}
+
+#[test]
+fn heat_overrides_games_then_yields_when_cool_or_missing() {
+    let mut s = Settings::default();
+    s.hot_at = Some(75);
+    s.game_colors.insert("arena.exe".into(), [4, 5, 6]);
+    let apps = ["arena.exe".into()];
+    assert_eq!(lighting_rule(&s, &[], None, false), None);
+    assert_eq!(lighting_rule(&s, &apps, None, false).unwrap().0, Rgb::new(4, 5, 6));
+    assert_eq!(lighting_rule(&s, &apps, Some(74.9), true), None);
+    assert_eq!(lighting_rule(&s, &apps, Some(75.), true).unwrap().0, Rgb::new(255, 140, 0));
+    assert_eq!(lighting_rule(&s, &apps, Some(85.), true).unwrap().0, Rgb::new(255, 0, 0));
+}
+
 #[derive(Clone)]
 pub struct DevView {
     pub desc: Arc<DeviceDesc>,
@@ -125,6 +153,8 @@ pub struct Engine {
     orgb_status: String,
     orgb_last_try: Option<Instant>,
     conflicts: Vec<String>,
+    running: Vec<String>,
+    cpu_temp: Option<f32>,
     /// OBS Studio is running.
     obs_running: bool,
     /// Last report of the OBS script and when it was read.
@@ -154,6 +184,8 @@ pub fn spawn(settings: Arc<Mutex<Settings>>, hub: SharedHub, snap: SharedSnapsho
                 orgb_status: "Not connected".into(),
                 orgb_last_try: None,
                 conflicts: Vec::new(),
+                running: Vec::new(),
+                cpu_temp: None,
                 obs_running: false,
                 obs: (None, None),
                 demo,
@@ -190,12 +222,11 @@ impl Engine {
                 .map(|t| t.elapsed() >= Duration::from_secs(5))
                 .unwrap_or(true)
             {
-                self.conflicts = if self.demo {
-                    Vec::new()
-                } else {
-                    crate::procs::conflicting()
-                };
-                self.obs_running = !self.demo && crate::obs::obs_running(&crate::procs::process_names());
+                self.running = crate::procs::process_names();
+                if !self.demo {
+                    self.conflicts = crate::procs::conflicting(&self.running);
+                    self.obs_running = crate::obs::obs_running(&self.running);
+                }
                 last_procs = Some(Instant::now());
                 self.hub.lock().unwrap().prune();
             }
@@ -688,6 +719,7 @@ impl Engine {
         let settings = self.settings.lock().unwrap().clone();
         if self.obs.0.map(|w| w.elapsed() >= Duration::from_secs(1)).unwrap_or(true) {
             self.obs = (Some(Instant::now()), if self.obs_running { crate::obs::read() } else { None });
+            self.cpu_temp = settings.hot_at.and_then(|_| crate::sensors::pc_stats().cpu_temp);
         }
         let obs_led = self.obs.1.and_then(|st| crate::obs::indicator(st, t));
         let live_in = self.gather_live(&settings);
@@ -759,13 +791,15 @@ impl Engine {
             };
             let geom = crate::layout::geom(&l.desc, &s);
             let pos = crate::layout::normalise(&geom);
-            let (mut colors, hint, source) = match game {
-                Some((app, kind, grid)) => (
+            let rule = lighting_rule(&settings, &self.running, self.cpu_temp, game.is_some() || s.games == GameMode::Off);
+            let (mut colors, hint, source) = match (rule, game) {
+                (Some((color, label)), _) => (vec![color; l.desc.leds.len()], Hint::Static(color), label),
+                (_, Some((app, kind, grid))) => (
                     effects::map_game(&l.desc, &pos, kind, grid),
                     Hint::Frame,
                     format!("Game: {app}"),
                 ),
-                None if settings.background.covers(&geom.centres) => {
+                (_, None) if settings.background.covers(&geom.centres) => {
                     let bg = &settings.background;
                     let n = l.desc.leds.len();
                     let rings: Vec<u16> = l.desc.leds.iter().map(|x| x.ring).collect();
@@ -773,7 +807,7 @@ impl Engine {
                     effects::render_fx_in(&bg.fx, &(0..n).collect::<Vec<_>>(), &geom.centres, &rings, t, &live_in, &mut c, bg.frame());
                     (c, Hint::Frame, format!("Background: {}", bg.fx.effect.label()))
                 }
-                None => {
+                (_, None) => {
                     match s.hw.as_ref().filter(|h| l.desc.hw_modes.iter().any(|m| m.name == h.mode)) {
                         Some(hw) => {
                             let (c, h) = effects::render_hw(&l.desc, &geom.centres, hw, t);

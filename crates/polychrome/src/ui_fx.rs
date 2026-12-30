@@ -546,6 +546,16 @@ pub fn fx_editor(ui: &mut egui::Ui, fx: &mut Fx, saved: &mut Saved) {
         egui::Grid::new("temp-rows").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| temp_rows(ui, fx));
         ui.add_space(6.0);
     }
+    if !p.variants.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Mode");
+            ui.add_space(6.0);
+            for (i, v) in p.variants.iter().enumerate() {
+                ui.selectable_value(&mut fx.variant, i as u8, *v);
+            }
+        });
+        ui.add_space(4.0);
+    }
     if let Some(label) = p.colors {
         ui.label(RichText::new(label).color(Color32::from_gray(210)));
         if p.single {
@@ -562,21 +572,16 @@ pub fn fx_editor(ui: &mut egui::Ui, fx: &mut Fx, saved: &mut Saved) {
         }
         ui.add_space(4.0);
     }
-    // Modes wrap onto more lines rather than running off the panel.
-    if !p.variants.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Mode");
-            ui.add_space(6.0);
-            for (i, v) in p.variants.iter().enumerate() {
-                ui.selectable_value(&mut fx.variant, i as u8, *v);
-            }
-        });
-        ui.add_space(4.0);
-    }
     egui::Grid::new(ui.next_auto_id()).num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
         if p.background {
             ui.label("Background");
             color_row(ui, &mut fx.color2);
+            ui.end_row();
+        }
+        if fx.effect == EffectKind::Breathing && fx.variant == 1 {
+            ui.label("LEDs per fan");
+            ui.add(egui::DragValue::new(&mut fx.leds_per_fan).range(0..=512))
+                .on_hover_text("0 uses the fan layout. For a strip, enter the LED count of one fan. Splitters that mirror the signal move together.");
             ui.end_row();
         }
         if let Some(l) = p.speed {

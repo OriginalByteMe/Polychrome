@@ -332,6 +332,33 @@ Run Polychrome alone: Razer Synapse, Armoury Crate (LightingService), NZXT
 CAM, SignalRGB, iCUE and Skydimo drive the same devices and will fight it.
 Polychrome shows a banner when it sees them.
 
+## Lighting automation on this branch
+
+Build this branch for these controls. The upstream 0.4.1 download predates them.
+
+* In **Devices → Breathing → Fan by fan**, set speed to 0.5× for an eight-second breath. Leave **LEDs per fan** at zero for rings, set it to the size of one fan for a continuous strip, or use 1 to stagger individual channels. Fans on a mirrored splitter always share a colour.
+* Under **Games → Lighting rules**, choose a game's executable and set a colour. Polychrome checks running names every five seconds. Live game effects take priority. The optional CPU override takes priority over both, fading from amber at the selected temperature to red ten degrees higher. It leaves fan speeds alone.
+* Quit ID-COOLING before enabling the **FX-LCD** under **Settings → Screens**. Select **Live readings** and pick the CPU and GPU sensors. The 240×240 round model supports brightness from 0 to 100%.
+
+### Local MCP access
+
+Start `Polychrome.exe --agents` and configure your Windows MCP client to launch the following stdio command with [uv](https://docs.astral.sh/uv/). Replace the script path with the path to your copy.
+
+```json
+{
+  "mcpServers": {
+    "polychrome": {
+      "command": "uv",
+      "args": ["run", "--no-project", "--with", "mcp==1.30.0", "python", "C:/Program Files/Polychrome/polychrome_mcp.py"]
+    }
+  }
+}
+```
+
+The connector uses an owner-only Windows named pipe. Other processes running as that user can also make changes while `--agents` is enabled. Use `status` to get device keys, readings and screen IDs. For example, ask your agent to set the motherboard to a slow teal breeze at 70% brightness. The other tools are `set_lighting`, `set_game_color`, `set_heat` and `set_display`. Changes persist. Screens must already be enabled in the app. The tools cannot change fan speeds, launch games or install drivers.
+
+To test with virtual hardware, run `cargo build -p polychrome`, then `uv run --with mcp==1.30.0 python tools/__tests__/test_mcp.py target/debug/Polychrome.exe`.
+
 ## Install
 
 Download `Polychrome-<version>-windows-x64.zip` from
